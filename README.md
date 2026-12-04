@@ -1,5 +1,7 @@
 # RDNA3 INT4 speed path for Qwen3.8-27B, ported to current llama.cpp
 
+> **This project has moved to [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4)** (branch `qwen38-port`), a GitHub fork of Sachin Mahesh's original repository. It has the same port as ready-to-build source, this patch, the setup guide, and an issue tracker. This repository is archived and kept so existing links keep working.
+
 A patch that brings **Sachin Mahesh's rotated GPTQ INT4 inference path for the AMD Radeon RX 7900 XT** onto a recent llama.cpp (commit [`f8caa5e`](https://github.com/ggml-org/llama.cpp/commit/f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d), Nov 19, 2026), together with a step-by-step setup guide for making the model file and running it.
 
 > **Status: experimental and not yet run on a GPU.** The port compiles for gfx1100 in a syntax check and its Python tools pass their tests, but nobody has measured its speed or output on real hardware yet. Treat every number below as the original author's measurement on his own build, not a result of this port. [What was and was not tested](#what-was-tested).
@@ -25,7 +27,7 @@ All of the core ideas, kernels and measurements come from **Sachin Mahesh** ([SI
 
 His approach stores the weights Hadamard-rotated and GPTQ-quantized to 4 bits, and multiplies them with RDNA3's native INT4 matrix instructions (`v_wmma_i32_16x16x16_iu4`). Many small decode steps are fused into single kernel launches, and dedicated RDNA3 kernels handle the attention and gated-delta-net layers. On his build he reports about 2,000 tokens/s prompt processing and 48-50 tokens/s generation for Qwen3.8-27B on one RX 7900 XT.
 
-This repository is an independent port. It is **not affiliated with or endorsed by Sachin Mahesh or the llama.cpp project**. Please report problems with this port here, not to them.
+This repository is an independent port. It is **not affiliated with or endorsed by Sachin Mahesh or the llama.cpp project**. Please report problems with this port in the [new repository's issues](https://github.com/22Caught/llama.cpp-rdna3-int4/issues), not to them.
 
 ## What this repository contains
 
@@ -75,7 +77,7 @@ The port was prepared without access to an AMD GPU:
   - The GPTQ maths tests pass, and with default options the GPTQ script reproduces the original script's output bit for bit.
   - The patch applies cleanly to a fresh `f8caa5e` checkout.
 - **A review pass (Dec 3, 2026)** found and fixed three bugs: one in the decode attention combine, one in a gated-delta-net guard, and one in the calibration mixer.
-- **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel still fires on upstream's newer model graph are unverified. `test-backend-ops` (SETUP.md step 2) and the benchmark and perplexity checks (step 5) are how to verify them. If you run them, results are welcome as an issue.
+- **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel still fires on upstream's newer model graph are unverified. `test-backend-ops` (SETUP.md step 2) and the benchmark and perplexity checks (step 5) are how to verify them. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues) in the new repository.
 
 SHA-256 of `rdna3-int4-qwen27b.patch`: `7e392c83b7840c98ee79211264bbcb5664e2ace0d78273e0815833b9d1587154`
 
