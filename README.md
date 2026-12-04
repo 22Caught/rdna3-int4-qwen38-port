@@ -79,7 +79,7 @@ The port was prepared without access to an AMD GPU:
 - **A review pass (Dec 3, 2026)** found and fixed three bugs: one in the decode attention combine, one in a gated-delta-net guard, and one in the calibration mixer.
 - **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel still fires on upstream's newer model graph are unverified. `test-backend-ops` (SETUP.md step 2) and the benchmark and perplexity checks (step 5) are how to verify them. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues) in the new repository.
 
-SHA-256 of `rdna3-int4-qwen27b.patch`: `be1ab4111d2637b39dc3a27218d77a71eabd2dfb28c0e860aa154a09d3079a20`
+SHA-256 of `rdna3-int4-qwen27b.patch`: `21aadfdaa8072e221593cf5d2784f65087efe7e23743e773cf10a3fadc2da40b`
 
 ## How this was made
 
