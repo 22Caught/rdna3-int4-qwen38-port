@@ -50,6 +50,7 @@ This is a new revision of the port, dated December 15, 2026. The first revision 
 - Safeguards for llama.cpp's new features: rotated INT4 weights never receive its new pre-converted activations (they are not rotated, so they would give wrong output), and the INT4 fusions keep their inputs from being overwritten while they still read them.
 - The INT4 matvec stops with an error on fusions it cannot do, instead of computing wrong results, and the RDNA3 attention kernel steps aside for llama.cpp's sparse-attention input.
 - Fixes from a review of this revision: the launch scripts no longer force the INT4 path on (the model loader turns it on only for rotated INT4 files, so ordinary models run normally through the scripts), no double rotation when `GGML_INT4_INPLACE=0`, and a per-thread fusion cache.
+- Multilingual calibration is now optional. English WikiText is the default calibration text, as in the original fork, so the setup suits English and general use as it stands; the multilingual mix and translation pairs are an extra step for anyone working in other languages.
 - `verify.sh --switches` times only the speedups that remain.
 
 **Kept from the November revision:** the INT4 WMMA kernels, the RDNA3 prefill attention kernel with Q8 cache support, the small prefill matmul (now for prefill only), the IQ4_XS head cache, the calibration and GPTQ options, the check scripts, and Qwen3.5-4B and 9B support.
@@ -71,7 +72,7 @@ The patch contains:
 - **Left out for now:** five smaller decode fusions that were built on fork fusions upstream replaced. By estimate they cost 3-4% of decode speed.
 - **Added in this port:**
   - Q8_0 KV-cache support in the RDNA3 prefill attention kernel, so long contexts keep the speedups
-  - multilingual GPTQ calibration (`mix_calib.py`), with translation pairs (`make_pairs.py`) and a bigger English share for translation work
+  - optional multilingual GPTQ calibration (`mix_calib.py`), with translation pairs (`make_pairs.py`) and a bigger English share for translation work; English WikiText stays the default
   - optional `--act-order` and `--sequential` GPTQ, and long calibration samples kept in system RAM
   - an 8-bit output-layer option (`--embd q8_0`)
   - removal of hard-coded paths
@@ -110,7 +111,7 @@ The port was prepared without access to an AMD GPU:
   - The patch applies cleanly to a fresh `557d166` checkout.
 - **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel fires on the real model graph are unverified. `test-backend-ops` (SETUP.md step 2) and `verify.sh` (step 5) are how to check them. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues) in the new repository.
 
-SHA-256 of `rdna3-int4-qwen27b.patch`: `f61d149bf319003a193635cb600fb230c8096cf680c75f6e6438c40c12cc161f`
+SHA-256 of `rdna3-int4-qwen27b.patch`: `1509018749abdb7315234135ab515496be1561060eb921b7b13b92a898647f4b`
 
 ## How this was made
 
