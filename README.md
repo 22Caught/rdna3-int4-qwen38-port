@@ -111,7 +111,7 @@ The port was prepared without access to an AMD GPU:
   - The patch applies cleanly to a fresh `557d166` checkout.
 - **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel fires on the real model graph are unverified. `test-backend-ops` (SETUP.md step 2) and `verify.sh` (step 5) are how to check them. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues) in the new repository.
 
-SHA-256 of `rdna3-int4-qwen27b.patch`: `1509018749abdb7315234135ab515496be1561060eb921b7b13b92a898647f4b`
+SHA-256 of `rdna3-int4-qwen27b.patch`: `0daf143376f16f580a45f6a4f320c4befb928aa6d7649b8597dfc4a5c16cd906`
 
 ## How this was made
 
