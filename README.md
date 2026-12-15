@@ -1,8 +1,8 @@
 # RDNA3 INT4 speed path for Qwen3.8-27B, ported to current llama.cpp
 
-> **This project has moved to [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4)** (branch `qwen38-port`), a GitHub fork of Sachin Mahesh's original repository. It has the same port as ready-to-build source, this patch, the setup guide, and an issue tracker. This repository is archived and kept so existing links keep working.
+> **This project has moved to [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4)** (branch `qwen38-port`), a GitHub fork of Sachin Mahesh's original repository. It has the same port as ready-to-build source, this patch, the setup guide, and an issue tracker. This repository is kept so existing links keep working, and its patch and guide are updated together with the fork.
 
-A patch that brings **Sachin Mahesh's rotated GPTQ INT4 inference path for the AMD Radeon RX 7900 XT** onto a recent llama.cpp (commit [`f8caa5e`](https://github.com/ggml-org/llama.cpp/commit/f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d), Nov 19, 2026), together with a step-by-step setup guide for making the model file and running it.
+A patch that brings **Sachin Mahesh's rotated GPTQ INT4 inference path for the AMD Radeon RX 7900 XT** onto a recent llama.cpp (commit [`557d166`](https://github.com/ggml-org/llama.cpp/commit/557d16642f31c0de2a1781b6b5a2d9ab403e83c3), Dec 15, 2026), together with a step-by-step setup guide for making the model file and running it.
 
 > **Status: experimental and not yet run on a GPU.** The port compiles for gfx1100 in a syntax check and its Python tools pass their tests, but nobody has measured its speed or output on real hardware yet. Treat every number below as the original author's measurement on his own build, not a result of this port. [What was and was not tested](#what-was-tested).
 
@@ -33,20 +33,23 @@ This repository is an independent port. It is **not affiliated with or endorsed 
 
 | File | What it is |
 |---|---|
-| [`rdna3-int4-qwen27b.patch`](rdna3-int4-qwen27b.patch) | The port: 37 files, about 5,400 added lines (including the check scripts and calibration tools), for llama.cpp commit `f8caa5e` only |
+| [`rdna3-int4-qwen27b.patch`](rdna3-int4-qwen27b.patch) | The port: 25 files, about 4,300 added lines (including the check scripts and calibration tools), for llama.cpp commit `557d166` only |
 | [`docs/SETUP.md`](docs/SETUP.md) | Full guide: build, make the rotated INT4 model, benchmark, serve, accuracy settings, troubleshooting |
 | [`LICENSE`](LICENSE) | MIT license, the same one llama.cpp and the fork use |
 
 The patch contains:
 
-- **From the fork, carried forward:** the INT4 WMMA kernels, RDNA3 flash-attention and gated-delta-net kernels, the decode fusions, the optional IQ4_XS output-head cache, the launch scripts (`examples/rdna3-int4/`) and the 27B quantization tools (`tools/rdna3-int4-quant/`). The fork's unrelated Ossicle audio work is left out.
+- **From the fork, carried forward:** the INT4 WMMA kernels, the RDNA3 prefill flash-attention kernel, the chunked gated-delta-net prefill kernel (upstream still doesn't use its own on the RX 7900 XT), the small bf16 matmul for prompt processing, the decode fusions upstream lacks, the optional IQ4_XS output-head cache, the launch scripts (`examples/rdna3-int4/`) and the quantization tools (`tools/rdna3-int4-quant/`). The fork's unrelated Ossicle audio work is left out.
+- **Left to upstream llama.cpp,** which now does these itself: the fused attention norm, RoPE and cache write; the gated-delta-net convolution and decode kernel with their folded steps; the residual add in decode; and batched input uploads.
+- **Left out for now:** five smaller decode fusions that were built on fork fusions upstream replaced. By estimate they cost 3-4% of decode speed.
 - **Added in this port:**
-  - Q8_0 KV-cache support in the RDNA3 prefill attention kernel and the decode cache-write fusion, so long contexts keep the speedups
-  - multilingual GPTQ calibration (`mix_calib.py`)
+  - Q8_0 KV-cache support in the RDNA3 prefill attention kernel, so long contexts keep the speedups
+  - multilingual GPTQ calibration (`mix_calib.py`), with translation pairs (`make_pairs.py`) and a bigger English share for translation work
   - optional `--act-order` and `--sequential` GPTQ, and long calibration samples kept in system RAM
   - an 8-bit output-layer option (`--embd q8_0`)
   - removal of hard-coded paths
   - launcher settings for cache type, context size, checkpoints and model name
+  - preflight and verification scripts, for Qwen3.8-27B and the fork's original Qwen3.5-4B and 9B
 
 Every change from the fork is listed in the guide's [change table](docs/SETUP.md#what-changed-versus-the-original-fork).
 
@@ -57,35 +60,36 @@ You need Linux, a recent ROCm (clang from LLVM 19 or newer), an RX 7900 XT, abou
 ```bash
 git clone https://github.com/22Caught/rdna3-int4-qwen38-port ~/rdna3-int4-qwen38-port
 git clone https://github.com/ggml-org/llama.cpp llama.cpp-int4 && cd llama.cpp-int4
-git checkout f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d
+git checkout 557d16642f31c0de2a1781b6b5a2d9ab403e83c3
 git apply ~/rdna3-int4-qwen38-port/rdna3-int4-qwen27b.patch
-# then: build for gfx1100, run test-backend-ops, make the rotated INT4 GGUF, benchmark (SETUP.md steps 2-5)
+examples/rdna3-int4/preflight.sh   # checks your machine and files
+# then: build for gfx1100, make the rotated INT4 GGUF, and run examples/rdna3-int4/verify.sh (SETUP.md steps 2-5)
 ```
 
 The speedup only works with a specially prepared model file (Hadamard-rotated, GPTQ INT4). The guide's Step 3 makes it from the official Qwen3.8-27B weights. Expect an overnight run with the accuracy settings.
 
-The patch applies only to commit `f8caa5e`. A newer llama.cpp needs the patch re-ported, and a new model generation needs the quantization redone.
+The patch applies only to commit `557d166`. A newer llama.cpp needs the patch re-ported, and a new model generation needs the quantization redone.
 
 ## What was tested
 
 The port was prepared without access to an AMD GPU:
 
 - **Done:**
-  - Every changed GPU source file type-checks for gfx1100 (host and device side) against stand-in ROCm headers. The check was confirmed to catch deliberately inserted mistakes.
-  - The CPU build of ggml, llama and `test-backend-ops` succeeds.
-  - The head-cache tool builds.
+  - Every changed GPU source file type-checks for gfx1100 (host and device side) against stand-in ROCm headers. A deliberate mistake planted in each new piece of code was caught, so the check really compiles it.
+  - The whole tree builds and links on the CPU, including the server, benchmark, perplexity tool and backend tests, and the model loader recognises a rotated INT4 file.
+  - The head-cache tool builds, and the quantization tools work with the newer GGUF Python library.
   - The GPTQ maths tests pass, and with default options the GPTQ script reproduces the original script's output bit for bit.
-  - The patch applies cleanly to a fresh `f8caa5e` checkout.
-- **A review pass (Dec 3, 2026)** found and fixed three bugs: one in the decode attention combine, one in a gated-delta-net guard, and one in the calibration mixer.
-- **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel still fires on upstream's newer model graph are unverified. `test-backend-ops` (SETUP.md step 2) and the benchmark and perplexity checks (step 5) are how to verify them. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues) in the new repository.
+  - The preflight and verification scripts pass their tests against stand-in tools.
+  - The patch applies cleanly to a fresh `557d166` checkout.
+- **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel fires on the real model graph are unverified. `test-backend-ops` (SETUP.md step 2) and `verify.sh` (step 5) are how to check them. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues) in the new repository.
 
-SHA-256 of `rdna3-int4-qwen27b.patch`: `21aadfdaa8072e221593cf5d2784f65087efe7e23743e773cf10a3fadc2da40b`
+SHA-256 of `rdna3-int4-qwen27b.patch`: `57659ed93e2641b3748775b1b310ae171806be96b0f8295b223eeba5d683b04f`
 
 ## How this was made
 
 This port was produced with **AI assistance**. Claude (Anthropic's AI model) merged the fork's changes onto current llama.cpp, resolved the conflicts, wrote the additions and the guide, and reviewed the result. The repository owner ([22Caught](https://github.com/22Caught)) directed the work. The code has not been reviewed line by line by an experienced human GPU developer. Read it with that in mind.
 
-llama.cpp's contribution rules do not accept AI-written pull requests, so this patch will not be submitted upstream. Please don't submit it there on this project's behalf.
+llama.cpp's contribution rules allow AI-generated code, but the person submitting it must answer for every line and report measured results. This port has not run on a GPU or had a line-by-line human review, so it will not be submitted upstream. Please don't submit it there on this project's behalf.
 
 ## License
 

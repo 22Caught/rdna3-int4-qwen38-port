@@ -1,22 +1,21 @@
 # RDNA3 INT4 Qwen3.8-27B Setup Guide
 
-Last updated Dec 3, 2026. Part of [rdna3-int4-qwen38-port](../README.md).
+Last updated Dec 15, 2026. Part of [rdna3-int4-qwen38-port](../README.md).
 
 ## What you get
 
-The patch `rdna3-int4-qwen27b.patch` brings the SILVERTHRONE32 RDNA3 INT4 speed path onto llama.cpp master as of commit `f8caa5e` (Nov 19, 2026). Apply it to exactly that commit; it touches 34 files (about 4,500 added lines).
+The patch `rdna3-int4-qwen27b.patch` brings the SILVERTHRONE32 RDNA3 INT4 speed path onto llama.cpp master as of commit `557d166` (Dec 15, 2026). Apply it to exactly that commit; it touches 25 files (about 4,300 added lines, including the check scripts and calibration tools).
 
-It contains the INT4 WMMA kernels, the RDNA3 gated-delta-net and flash-attention kernels, the decode fusions, the IQ4_XS head cache, the launch scripts and the 27B quantization tools, plus Q8 cache support and multilingual calibration added in the port. It leaves out the fork's Ossicle audio changes.
+It contains the INT4 WMMA kernels, the RDNA3 gated-delta-net prefill and flash-attention kernels, the decode fusions upstream lacks, the IQ4_XS head cache, the launch scripts and the quantization tools, plus Q8 cache support and multilingual calibration added in the port. Upstream llama.cpp now does several of the fork's other speedups itself, so those are left to upstream; the table at the end lists them. It leaves out the fork's Ossicle audio changes.
 
-Realistic target on one RX 7900 XT: about 48 tokens/s decode and about 1,900-2,000 tokens/s prefill (pp512, fast preset) on Qwen3.8-27B. The fork's 50.1 headline was an observed peak; its logged runs were 47.9-49.3.
+Realistic target on one RX 7900 XT: about 45-48 tokens/s decode and about 1,900-2,000 tokens/s prefill (pp512, fast preset) on Qwen3.8-27B. The fork logged 47.9-49.3 tokens/s decode; its 50.1 headline was a peak. This version leaves out five small decode fusions that upstream has no equivalent for, an estimated 3-4% of decode speed.
 
 **What was tested here, and what was not.** The port was prepared in a workspace with no AMD GPU and no ROCm, so nothing ran on a GPU:
 
-- Every changed GPU file type-checks for gfx1100 with clang 18, host and device side, using stand-in ROCm headers. The check was confirmed to catch real API mistakes.
-- The scheduler, model loader and backend tests built and linked in a full CPU build. The head-cache tool built against the new ggml.
-- The patch applies cleanly to a fresh checkout of `f8caa5e`.
-- A full review on Dec 3 re-ran all of the above and fixed two GPU bugs that type-checking cannot catch, plus one calibration bug (last rows of the change table at the end).
-- Not tested: actual speed, correctness of output, and whether every fusion still matches upstream's newer graph. Step 5 is how you check those.
+- Every changed GPU file type-checks for gfx1100 with clang 18, host and device side, using stand-in ROCm headers. A deliberate mistake planted in each new piece of code was caught, so the check really compiles it.
+- The whole tree built and linked in a CPU build, including the model loader, server, benchmark, perplexity tool and backend tests; the loader recognizes a rotated INT4 file. The head-cache tool built against the new ggml.
+- The patch applies cleanly to a fresh checkout of `557d166`. The quantization tools work with the newer gguf-py, and the GPTQ math tests and both check scripts pass with stand-in tools.
+- Not tested: actual speed, correctness of output, and whether every fusion fires on the real graph. Step 5 is how you check those; `verify.sh --switches` times each remaining speedup on its own.
 
 ## Requirements
 
@@ -42,12 +41,18 @@ Get this repository (for the patch and this guide), check out the exact upstream
 git clone https://github.com/22Caught/rdna3-int4-qwen38-port ~/rdna3-int4-qwen38-port
 git clone https://github.com/ggml-org/llama.cpp llama.cpp-int4
 cd llama.cpp-int4
-git checkout f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d
+git checkout 557d16642f31c0de2a1781b6b5a2d9ab403e83c3
 git apply --check ~/rdna3-int4-qwen38-port/rdna3-int4-qwen27b.patch
 git apply ~/rdna3-int4-qwen38-port/rdna3-int4-qwen27b.patch
 ```
 
-`git apply --check` prints nothing when the patch fits. To move to a newer llama.cpp later, the patch will need re-porting; it will not apply blindly.
+`git apply --check` prints nothing when the patch fits. To move to a newer llama.cpp later, the patch will need re-porting; it will not apply blindly. The same port is also available ready to build, as the `qwen38-port` branch of [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port).
+
+**Check your machine.** Run the preflight check from the `llama.cpp-int4` folder. It changes nothing: it checks the GPU, the ROCm compiler, RAM, disk space, the Python packages and any files you already made, says how to fix each problem, and tells you which step is next. Run it again any time to see your progress; it saves its results to `preflight-report.txt`.
+
+```bash
+examples/rdna3-int4/preflight.sh
+```
 
 ## Step 2: Build for gfx1100
 
@@ -63,9 +68,9 @@ cmake -S . -B build-rdna3 -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-rdna3 --target llama-bench llama-perplexity llama-server test-backend-ops -j 8
 ```
 
-`-DGGML_CUDA_FA_QUANTS=q8_0-q8_0` is required for a Q8 cache. Without it, every generated token first converts the entire cache to F16, which is crippling at long context.
+`-DGGML_CUDA_FA_QUANTS=q8_0-q8_0` limits the attention kernels to the two cache types this setup uses, F16 (always built) and Q8, which shortens the build. Current llama.cpp includes Q8 by default; just don't leave it out, or every generated token would first convert the whole cache to F16, which is crippling at long context.
 
-Then run the GPU kernel self-test. It compares the GPU against the CPU for each operation, including the new gated-delta-net cases:
+Then run the GPU kernel self-test. It compares the GPU against the CPU for each operation, including upstream's long-prompt gated-delta-net cases, which run the fork's chunked kernel:
 
 ```bash
 build-rdna3/bin/test-backend-ops -o GATED_DELTA_NET
@@ -88,9 +93,17 @@ The speedup only works with a specially prepared GGUF: Hadamard-rotated weights,
 
 2. Build a multilingual calibration file. GPTQ tunes the 4-bit weights on sample text; calibrating on English only (as the fork did) leaves other languages less protected. Save plain text in each target language, one UTF-8 file per language or period (for Greek, one file each for Homeric, Classical, Koine, Byzantine and Modern), plus English `wiki.train.raw`. mix_calib.py normalizes everything to Unicode NFC and splits files that have no blank lines between paragraphs, so plain text dumps work as they are. Aim for 800,000 characters per file: the long calibration in step 6 needs over a million tokens in total, and the tool flags files that are short.
 
+   Because the model's main job is translating into English, also give English and translation a bigger share. `make_pairs.py` turns parallel text into paragraphs of an original passage followed by its English translation, so calibration sees the same read-then-write-English pattern as your real use. For Greek, Latin and Hebrew, download the parquet file of the [sol-r/ancient-aligned](https://huggingface.co/datasets/sol-r/ancient-aligned) dataset on Hugging Face (about 70,000 passages and verses with English: Homer, Thucydides, Cicero, Ovid, the Septuagint, the Greek New Testament, the Hebrew Bible, the Vulgate), save it as `ancient-aligned.parquet`, and `pip install pyarrow` to read it; if a language name doesn't match, the tool lists the names the file uses. For Arabic, Persian, Turkish and the modern languages, export [Tatoeba](https://tatoeba.org/en/downloads) sentence pairs with English as TSV (add `--english-first` if English is the first language in your export). Two line-by-line matching files also work (`--src original.txt --tgt english.txt`). The command below gives English WikiText double weight; counting the English half of each pair, English is then about a fifth of the mix, and the tool prints each file's share. These datasets carry attribution licences (CC BY-SA, CC BY): fine for calibrating your own model; credit them if you ever publish the calibration file.
+
    ```bash
-   python tools/rdna3-int4-quant/mix_calib.py calib_mix.txt --chars 800000 \
-     wiki.train.raw ar.txt he.txt fa.txt tr.txt it.txt es.txt fr.txt \
+   pip install pyarrow
+   for l in greek latin hebrew; do
+     python tools/rdna3-int4-quant/make_pairs.py pairs_${l}_en.txt --table ancient-aligned.parquet --language $l
+   done
+   python tools/rdna3-int4-quant/make_pairs.py pairs_ar_en.txt --tsv tatoeba_ara_eng.tsv
+   python tools/rdna3-int4-quant/mix_calib.py calib_mix.txt --chars 800000 --weight wiki.train.raw=2 \
+     wiki.train.raw pairs_greek_en.txt pairs_latin_en.txt pairs_hebrew_en.txt pairs_ar_en.txt \
+     ar.txt he.txt fa.txt tr.txt it.txt es.txt fr.txt \
      grc_homeric.txt grc_classical.txt grc_koine.txt grc_byzantine.txt el.txt
    ```
 
@@ -138,7 +151,7 @@ If the converter split the BF16 file into shards, list every shard in order in s
 
 The fork stores the output layer a second time as IQ4_XS to cut decode memory traffic (head time 1.34 to 0.86 ms per token). The cache is made once from the Q6_K head in your INT4 GGUF.
 
-Skipping it costs a few percent of decode speed and nothing else. For the 9B or 4B models (for example on a 7700 XT, built with `-DAMDGPU_TARGETS=gfx1101`), skip this step: just leave `INT4_HEAD` unset in Step 5, and set `INT4_ALIAS` to name the model the server reports.
+Skipping it costs a few percent of decode speed and nothing else. For the 9B or 4B, skip this step; see [Using the 4B or 9B](#using-the-4b-or-9b).
 
 ```bash
 c++ -O3 -fopenmp -Iggml/include -Iggml/src examples/rdna3-int4/quantize_head.cpp \
@@ -154,13 +167,19 @@ The fork's published SHA-256 for this file only matches if your GGUF is byte-ide
 
 ## Step 5: Benchmark, check quality, serve
 
-The launcher sets all the fork's switches (INT4 path, fast prefill, four-row matvecs, head cache, batched uploads). Point it at your files once per shell:
+The launcher sets all the fork's switches (INT4 path, fast prefill, four-row matvecs, head cache). Point it at your files once per shell:
 
 ```bash
 export INT4_BIN="$PWD/build-rdna3/bin"
 export INT4_MODEL="$PWD/qwen38-27b-rotq4-gptq.gguf"
 export INT4_HEAD="$PWD/head_iq4_xs.bin"   # optional; leave unset if you skipped Step 4
 export LD_LIBRARY_PATH="$INT4_BIN:$LD_LIBRARY_PATH"
+```
+
+**Run every check at once.** `verify.sh` runs the kernel self-tests and every measurement below (speed, quality, the Q8 cache at 32k tokens), then starts a test server and asks it exact-quote and translation questions (Ancient Greek, Arabic, Hebrew). It takes about 40 minutes (`--quick`: about 15) and writes the results to `summary.md` in a new `int4-verify-<date>` folder; paste that file back when asking for help. If writing speed comes out low, run it again with `--switches` to time each speedup on its own. The sections below explain each measurement if you would rather run them by hand.
+
+```bash
+examples/rdna3-int4/verify.sh --wiki wiki.test.raw
 ```
 
 **Speed.** Ignore each run's first, cold repetition.
@@ -193,7 +212,7 @@ The launcher uses 12 CPU threads; add `-t <your core count>` at the end if your 
 
 ### Long conversations with a Q8 cache
 
-The patch keeps the RDNA3 speedups with a Q8 cache. The prefill attention kernel reads Q8 directly. The decode cache-write fusion can write Q8 too, but current llama.cpp rotates quantized caches for accuracy, and that extra step keeps the fusion from firing; decode then takes the ordinary path, which is correct and an estimated 1% slower. LLAMA_ATTN_ROT_DISABLE=1 brings the fusion back; the rotation matters most for 4- and 5-bit caches, so for accuracy work leave it on. A Q8 cache costs about 34 KB per token (F16: 64 KB), so it roughly doubles your context. It also speeds up decode at long context, because each new token re-reads the whole cache: at 100k tokens that is about 3.4 GB per token with Q8 versus 6.5 GB with F16.
+The patch keeps the RDNA3 speedups with a Q8 cache. The prefill attention kernel reads Q8 directly, and for writing, llama.cpp added its own Q8 attention kernel for RDNA3 on Dec 14. A Q8 cache costs about 34 KB per token (F16: 64 KB), so it roughly doubles your context. It also speeds up decode at long context, because each new token re-reads the whole cache: at 100k tokens that is about 3.4 GB per token with Q8 versus 6.5 GB with F16.
 
 Best-estimate context on 20 GB (model with the 8-bit output layer about 15.8 GB; the 6-bit layer with the head cache is about 0.3 GB smaller, because the cache overwrites that layer in place; 0.65 GB headroom kept by `--fit-target`):
 
@@ -244,6 +263,53 @@ INT4_KV=q8_0 INT4_CTX=98304 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
 
 No setting makes a model fully reliable at citing: any model can paraphrase while calling it a quote, or misattribute a line. Ask for word-for-word quotes with their location in the document, so each one is quick to check.
 
+## Using the 4B or 9B
+
+Sachin Mahesh's fork began with Qwen3.5-4B and Qwen3.5-9B before reaching the 27B, and this port keeps their kernel tuning. The steps are the same, with smaller files and much higher speed. He measured both on an RX 7900 XT with his earlier builds; on this version they should work but haven't been run yet. They know and reason less than the 27B, so they suit lighter work, or a quick first test of the whole setup before the 27B's overnight calibration.
+
+| | Qwen3.5-4B | Qwen3.5-9B | Qwen3.8-27B |
+|---|---:|---:|---:|
+| Prompt reading (fast preset) | ~11,000 tok/s | ~6,600 tok/s | ~2,000 tok/s |
+| Writing | ~200 tok/s | ~126 tok/s | ~48 tok/s |
+| Model in VRAM | ~3.4 GB | ~5.5 GB | ~15.9 GB |
+| Quality cost, quality preset | +1.9% perplexity | +1.3% | +1.3% |
+| Q8 cache per token | ~17 KB | ~17 KB | ~34 KB |
+| Context on a 20 GB card | all 262,144 tokens | all 262,144 tokens | ~85-115k tokens |
+| Free disk needed | ~25 GB | ~50 GB | ~140 GB |
+| RAM for the GPTQ step | 16 GB | 24 GB | 32 GB |
+
+What changes:
+
+- **Preflight:** add the size, `examples/rdna3-int4/preflight.sh --size 9b` (or `4b`), so it checks the right file names, disk and RAM.
+- **Step 3:** the same commands and calibration options, with the model's own names (below). Keep `--embd q8_0`. The 4B uses one word table for both reading and writing ("tied embeddings"), so that option covers both; nothing else changes.
+- **Step 4:** skip it; the head cache is for the 27B only.
+- **Step 5:** point `INT4_MODEL` at the new file, leave `INT4_HEAD` unset, and set `INT4_ALIAS` to the name the server should report. Both models fit their full context on a 20 GB card. `verify.sh` recognises the model from the file and uses its own speed targets.
+- **Other RDNA3 cards:** on an RX 7600/7700/7800, build with `-DAMDGPU_TARGETS=gfx1101` (or `gfx1102`; preflight tells you which). That's untested; the 9B fits a 12 GB card comfortably.
+
+For the 9B (for the 4B, change `9b`/`9B` to `4b`/`4B` throughout):
+
+```bash
+examples/rdna3-int4/preflight.sh --size 9b
+huggingface-cli download Qwen/Qwen3.5-9B --local-dir qwen35-9b
+GGUF_NO_SHARED_INPUT_MERGE=1 python convert_hf_to_gguf.py qwen35-9b \
+  --outtype bf16 --no-mtp --outfile qwen35-9b-bf16.gguf
+python tools/rdna3-int4-quant/gptq_layerwise.py --gguf qwen35-9b-bf16.gguf \
+  --hf qwen35-9b --calib-text wiki.train.raw --validate 4
+python tools/rdna3-int4-quant/gptq_layerwise.py --gguf qwen35-9b-bf16.gguf \
+  --hf qwen35-9b --calib-text calib_mix.txt --group 32 \
+  --calib 512 --ctx 2048 --bs 4 --act-order --sequential \
+  --out gptq9b_g32.safetensors
+python tools/rdna3-int4-quant/rotate_quantize_split.py qwen35-9b-rotq4-gptq.gguf \
+  qwen35-9b-bf16.gguf --blocks gptq9b_g32.safetensors --embd q8_0
+
+export INT4_MODEL="$PWD/qwen35-9b-rotq4-gptq.gguf"; unset INT4_HEAD
+examples/rdna3-int4/verify.sh --wiki wiki.test.raw
+INT4_ALIAS=qwen3.5-9b-int4 INT4_KV=q8_0 INT4_CTX=262144 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
+  examples/rdna3-int4/serve.sh --spec-type ngram-simple
+```
+
+The same `calib_mix.txt` works for all three models.
+
 ## Troubleshooting and switches
 
 Most problems trace to one fused kernel, and each can be turned off with an environment variable. Set one to `0` in front of `run.sh` to compare.
@@ -260,44 +326,42 @@ Most problems trace to one fused kernel, and each can be turned off with an envi
 | Switch (set to 0 to disable) | What it controls |
 |---|---|
 | `GGML_FA_RDNA3` | RDNA3 WMMA flash attention for prefill (F16 and Q8 caches) |
-| `GGML_FA_FOLD` | Decode attention combine folded into the tile kernel |
-| `GGML_GDN_CHUNK` | The fork's chunked gated-delta-net for prefill. Off, the 7900 XT falls back to upstream's token-by-token kernel and prefill gets much slower |
-| `GGML_ATTN_PREP` | One-launch q/k norm, RoPE and KV write in decode (F16 caches; Q8 only with LLAMA_ATTN_ROT_DISABLE=1) |
-| `GGML_CONV_FOLD` | GDN conv cluster inside the qkv matvec |
-| `GGML_Z_DUAL` | GDN z projection shares the qkv launch |
-| `GGML_QKV_MERGE` | Attention q, k, v projections in one launch |
-| `GGML_GDN_AB` | GDN alpha/beta projections folded into the GDN kernel |
-| `GGML_MV_ROT` / `GGML_MV_GATE` | Rotation and output gate inside the decode matvec |
-| `GGML_CUDA_BATCH_INPUTS` | Batched small input uploads (`run.sh` sets it to 1) |
 | `GGML_FA_RDNA3_Q8` | Only the Q8 cache support in the RDNA3 prefill attention; F16 caches are unaffected |
+| `GGML_GDN_CHUNK` | The fork's chunked gated-delta-net for prefill. Off, the 7900 XT falls back to upstream's token-by-token kernel and prefill gets much slower |
+| `GGML_MM_SKINNY` | One-kernel matmul for the small bf16 GDN alpha/beta projections in prefill |
+| `GGML_MV_ROT` | Activation rotation inside the decode matvec of the output projections (`ffn_down`, `ssm_out`, `attn_output`) |
+| `GGML_MV_GATE` | Attention output gate applied inside the decode matvec |
+| `GGML_MV_HNORM` | GDN output norm applied inside the `ssm_out` decode matvec |
 
 `GGML_GDN_CHUNK=0` is a diagnostic, not a comparison: upstream added its own chunked gated-delta-net since August, but enables it only on RDNA3.5, CDNA and recent NVIDIA GPUs, so on a 7900 XT the switch falls back to the slow token-by-token kernel.
 
 ## What changed versus the original fork
 
-The fork branched from llama.cpp on Aug 3, 2026; upstream moved about 3.5 months since. Besides resolving 24 merge conflicts, the port made these deliberate changes:
+The fork branched from llama.cpp on Aug 3, 2026; this version sits on llama.cpp of Dec 15, 2026, about 4.5 months later. Upstream now does several of the fork's speedups itself, so the port keeps only what upstream still lacks, and the newer base brings upstream's Q8 attention kernel for RDNA3, faster model loading on ROCm, leaner long-conversation checkpoints and the fix for a compiler crash with LLVM 21.
 
 | Area | Change | Why |
 |---|---|---|
-| RMS norm | Kept upstream's new vectorized version, dropped the fork's 128-thread variant | Upstream now covers small rows itself |
-| L2 norm pair | Re-built the fork's paired q/k launch on upstream's new loop | Upstream changed the kernel to handle huge tensors |
-| Gated-delta-net prefill | Fork's RDNA3 kernel runs first; upstream's new chunked kernel stays as the fallback on the GPUs upstream enables it for (not RDNA3) | Keeps the measured path, keeps upstream's as a backup |
-| Gated-delta-net guard | Upstream's kernel is skipped on nodes the fork fused | Those nodes read inputs that were never computed, or write the state straight into the cache |
-| Flash attention | RDNA3 kernel steps aside for upstream's new sparse-attention input | It does not support that input |
-| Flash attention signature | Merged the fork's in-kernel combine with upstream's new parameters | Both changed the same kernel interface |
-| RoPE | Passed upstream's new `truncate` argument in the fused attention prep | API change |
-| INT4 matvec | Asserts on upstream's new clamped-GLU and shared-expert fusions | Unsupported; fails loudly instead of computing wrong results |
-| Upload batching | Scheduler gets the hooks from the GPU backend at registration | The fork's lookup broke loading `libggml-base` on its own (crashed the Q6_K step) |
-| Converter | Added `GGUF_NO_SHARED_INPUT_MERGE=1` | Upstream now merges qkv/gate and beta/alpha tensors by default |
+| Attention prep | Left to upstream: the fork's one-launch q/k norm, RoPE and cache write is removed | Upstream fuses norm, RoPE and the cache write itself, Qwen's interleaved RoPE included |
+| GDN convolution | Left to upstream: the fork's conv-cluster fusion is removed | Upstream fuses the conv-state update, convolution and SiLU into one kernel |
+| GDN decode | Left to upstream: the fork's decode kernel, with its q/k norm, gate and state-row folds, is removed | Upstream's kernel now does the q/k norms and gate math itself and reads the state in place |
+| Residual add in decode | Left to upstream: the fork's matvec + residual add fusion is removed | Upstream fuses it and the call lands in the INT4 matvec |
+| Input uploads | Left to upstream: the fork's batched uploads (`GGML_CUDA_BATCH_INPUTS`) are removed | Upstream copies small inputs asynchronously since Nov 25 |
+| Tests | Left to upstream: the fork's extra gated-delta-net tests are removed | Upstream's tests now cover 128-wide heads and long prompts |
+| Left out for now | Conv inside the qkv matvec, z projection sharing the qkv launch, alpha/beta projections inside the GDN kernel, q/k/v projections in one launch, decode attention combine in the tile kernel | Each was built on a fork fusion that upstream replaced, so it would need new kernel work. About 270 extra launches per token, an estimated 3-4% of decode speed |
+| INT4 matmul entry | Moved into upstream's new matmul file; the fused gate/up paths stay guarded | Upstream split its main GPU file |
+| Pre-converted activations | Rotated INT4 weights never read upstream's new q8_1 rows from the norm kernel | Those rows are not rotated, so they would give wrong output |
+| INT4 fusion lifetimes | The INT4 decode fusions register their inputs with upstream's new allocation-dependency hook | The allocator could otherwise place an output on top of an input the kernel still reads |
+| Gated-delta-net prefill | The fork's chunked kernel also runs with speculative-decoding replay (it replays the pending tokens first, as upstream's own chunked kernel does), steps aside where upstream's chunked kernel runs, and writes the right place for several sequences longer than 1,024 tokens | N-gram speculative decoding turns replay on; the old layout would have mixed up outputs in multi-slot serving |
+| Skinny matmul | Kept for prefill only | Decode uses upstream's bf16 matvec, which does the same |
+| Flash attention | RDNA3 kernel steps aside for upstream's sparse-attention input | It does not support that input |
+| INT4 matvec | Asserts on fusions it cannot do (clamped GLU, shared experts, other GLU types) | Fails loudly instead of computing wrong results |
+| Converter | Added `GGUF_NO_SHARED_INPUT_MERGE=1` | Upstream merges qkv/gate and beta/alpha tensors by default |
 | Quantization tools | Removed the author's hardcoded paths; layer counts read from the GGUF | They pointed at `/mnt/data/...` and assumed 64 layers |
 | Head cache | Added `head_offset.py` | The fork hardcoded its own file's byte offset |
 | Q8 cache, prefill | RDNA3 attention kernel decodes Q8 K/V to F16 as each tile loads | The fork's kernel was F16-only; long documents fell back to upstream, which converts the whole cache every batch |
-| Q8 cache, decode | One-launch attention prep writes Q8 rows, same rounding as upstream (when upstream's cache rotation is off) | The fusion was F16-only and switched off with Q8 |
-| Calibration | Samples spread over the whole text file; new mix_calib.py interleaves languages | The script used only the first 65k tokens, so a multilingual file would calibrate on one language |
-| Server launcher | INT4_KV, INT4_CTX and INT4_CKPT settings | Cache type, context and checkpoints were hardcoded |
+| Calibration | Samples spread over the whole text file; mix_calib.py interleaves languages, finds paragraphs in WikiText and one-sentence-per-line files, caps paragraph length and normalizes to NFC | The script used only the first 65k tokens, so a multilingual file would calibrate on one language |
+| Calibration for translation | make_pairs.py (original + English paragraphs from parallel text); mix_calib.py --weight for a bigger English share, interleaved evenly | The model's job is translating into English, so calibration should see that pattern |
 | GPTQ calibration | --act-order and --sequential options; large calibration sets kept in system RAM; a clear message when the text is too short | Standard GPTQ refinements the script lacked; 512 x 2,048 samples (about 10 GiB) do not fit in VRAM. Off by default, so the original recipe is reproduced bit for bit |
-| Review fix: decode attention combine | Rows are no longer dropped when several warps share one head | Did not affect the 27B on a 7900 XT; other head sizes would have produced wrong output |
-| Review fix: gated-delta-net guard | Upstream's chunked kernel also steps aside when the state goes straight into the cache | It does not know that layout; matters only on GPUs where upstream's kernel runs |
-| Review fix: calibration mix | mix_calib.py finds paragraphs in WikiText and one-sentence-per-line files, caps paragraph length, normalizes to NFC | It took such files whole as one paragraph: WikiText alone would have filled most of the calibration |
+| Server launcher | INT4_KV, INT4_CTX, INT4_CKPT and INT4_ALIAS settings | Cache type, context, checkpoints and model name were hardcoded |
 
-This patch is not submitted to upstream llama.cpp, whose contribution rules do not accept AI-written pull requests. It is published here for people who want to try it on their own hardware.
+This port is not submitted to upstream llama.cpp. Its rules allow AI-generated code, but the person submitting it must answer for every line and report measured results, and this port has not yet run on a GPU. It is published here for people who want to try it on their own hardware.
